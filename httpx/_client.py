@@ -1377,7 +1377,6 @@ class AsyncClient(BaseClient):
         transport: AsyncBaseTransport | None = None,
         trust_env: bool = True,
         default_encoding: str | typing.Callable[[bytes], str] = "utf-8",
-        retry_config: RetryConfig = DEFAULT_RETRY_CONFIG,
     ) -> None:
         super().__init__(
             auth=auth,
@@ -1391,7 +1390,6 @@ class AsyncClient(BaseClient):
             base_url=base_url,
             trust_env=trust_env,
             default_encoding=default_encoding,
-            retry_config=retry_config,
         )
 
         if http2:
