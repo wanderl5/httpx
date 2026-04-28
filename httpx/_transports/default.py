@@ -170,15 +170,6 @@ class HTTPTransport(BaseTransport):
         proxy = Proxy(url=proxy) if isinstance(proxy, (str, URL)) else proxy
         ssl_context = create_ssl_context(verify=verify, cert=cert, trust_env=trust_env)
 
-        if retries != 0:
-            warnings.warn(
-                "The 'retries' argument is deprecated. Use 'retry_config' instead.",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-            if retry_config == DEFAULT_RETRY_CONFIG:
-                retry_config = RetryConfig(max_retries=retries)
-
         self._retry_config = retry_config
 
         if proxy is None:
@@ -191,7 +182,7 @@ class HTTPTransport(BaseTransport):
                 http2=http2,
                 uds=uds,
                 local_address=local_address,
-                retries=0,
+                retries=retries,
                 socket_options=socket_options,
             )
         elif proxy.url.scheme in ("http", "https"):
@@ -298,17 +289,21 @@ class HTTPTransport(BaseTransport):
                     extensions=resp.extensions,
                 )
 
-                if (
-                    response.status_code in retry_config.retry_status_codes
-                    and retry_count < retry_config.max_retries
-                ):
-                    response.close()
-                    last_response = response
-                    retry_count += 1
-                    backoff = retry_config.get_backoff_time(retry_count)
-                    jitter = random.uniform(0, backoff * 0.1)
-                    time.sleep(backoff + jitter)
-                    continue
+                if response.status_code in retry_config.retry_status_codes:
+                    if retry_count < retry_config.max_retries:
+                        response.close()
+                        last_response = response
+                        retry_count += 1
+                        backoff = retry_config.get_backoff_time(retry_count)
+                        jitter = random.uniform(0, backoff * 0.1)
+                        time.sleep(backoff + jitter)
+                        continue
+                    else:
+                        response.close()
+                        raise RuntimeError(
+                            f"Retry exhausted after {retry_config.max_retries} attempts. "
+                            f"Last response: {response.status_code}"
+                        )
 
                 return response
 
@@ -324,11 +319,6 @@ class HTTPTransport(BaseTransport):
 
         if last_exception:
             raise last_exception
-        if last_response:
-            raise RuntimeError(
-                f"Retry exhausted after {retry_config.max_retries} attempts. "
-                f"Last response: {last_response.status_code}"
-            )
         raise RuntimeError("Unexpected retry loop exit")
 
     def close(self) -> None:
@@ -366,19 +356,9 @@ class AsyncHTTPTransport(AsyncBaseTransport):
         socket_options: typing.Iterable[SOCKET_OPTION] | None = None,
     ) -> None:
         import httpcore
-        import warnings
 
         proxy = Proxy(url=proxy) if isinstance(proxy, (str, URL)) else proxy
         ssl_context = create_ssl_context(verify=verify, cert=cert, trust_env=trust_env)
-
-        if retries != 0:
-            warnings.warn(
-                "The 'retries' argument is deprecated. Use 'retry_config' instead.",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-            if retry_config == DEFAULT_RETRY_CONFIG:
-                retry_config = RetryConfig(max_retries=retries)
 
         self._retry_config = retry_config
 
@@ -392,7 +372,7 @@ class AsyncHTTPTransport(AsyncBaseTransport):
                 http2=http2,
                 uds=uds,
                 local_address=local_address,
-                retries=0,
+                retries=retries,
                 socket_options=socket_options,
             )
         elif proxy.url.scheme in ("http", "https"):
@@ -482,7 +462,6 @@ class AsyncHTTPTransport(AsyncBaseTransport):
 
         retry_count = 0
         last_exception: Exception | None = None
-        last_response: Response | None = None
         retry_config = self._retry_config
 
         while retry_count <= retry_config.max_retries:
@@ -500,17 +479,20 @@ class AsyncHTTPTransport(AsyncBaseTransport):
                     extensions=resp.extensions,
                 )
 
-                if (
-                    response.status_code in retry_config.retry_status_codes
-                    and retry_count < retry_config.max_retries
-                ):
-                    await response.aclose()
-                    last_response = response
-                    retry_count += 1
-                    backoff = retry_config.get_backoff_time(retry_count)
-                    jitter = random.uniform(0, backoff * 0.1)
-                    await asyncio.sleep(backoff + jitter)
-                    continue
+                if response.status_code in retry_config.retry_status_codes:
+                    if retry_count < retry_config.max_retries:
+                        await response.aclose()
+                        retry_count += 1
+                        backoff = retry_config.get_backoff_time(retry_count)
+                        jitter = random.uniform(0, backoff * 0.1)
+                        await asyncio.sleep(backoff + jitter)
+                        continue
+                    else:
+                        await response.aclose()
+                        raise RuntimeError(
+                            f"Retry exhausted after {retry_config.max_retries} attempts. "
+                            f"Last response: {response.status_code}"
+                        )
 
                 return response
 
@@ -526,11 +508,6 @@ class AsyncHTTPTransport(AsyncBaseTransport):
 
         if last_exception:
             raise last_exception
-        if last_response:
-            raise RuntimeError(
-                f"Retry exhausted after {retry_config.max_retries} attempts. "
-                f"Last response: {last_response.status_code}"
-            )
         raise RuntimeError("Unexpected retry loop exit")
 
     async def aclose(self) -> None:
