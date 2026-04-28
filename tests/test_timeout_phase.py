@@ -78,7 +78,7 @@ class TestTimeoutExceptionPhase:
 
     def test_pool_timeout_accepts_custom_phase(self) -> None:
         exc = httpx.PoolTimeout("Test", phase=TimeoutPhase.CONNECT)
-        assert exc.phase == exc.phase
+        assert exc.phase == TimeoutPhase.CONNECT
 
     def test_timeout_exception_with_request_and_phase(self) -> None:
         request = httpx.Request("GET", "https://example.com")
@@ -255,6 +255,23 @@ class TestHandleRequestPhaseMapping:
 
         assert exc_info.value.phase is None
 
+    def test_handle_request_read_timeout_has_read_headers_phase(self) -> None:
+        import httpcore
+        from httpx._transports.default import HTTPTransport
+
+        transport = HTTPTransport()
+        transport._pool = MagicMock()
+        transport._pool.handle_request = MagicMock(
+            side_effect=httpcore.ReadTimeout("Read failed")
+        )
+
+        request = httpx.Request("GET", "https://example.com")
+
+        with pytest.raises(httpx.ReadTimeout) as exc_info:
+            transport.handle_request(request)
+
+        assert exc_info.value.phase == TimeoutPhase.READ_HEADERS
+
     def test_handle_request_generic_timeout_has_none_phase(self) -> None:
         import httpcore
         from httpx._transports.default import HTTPTransport
@@ -313,7 +330,7 @@ class TestHandleAsyncRequestPhaseMapping:
         assert exc_info.value.phase == TimeoutPhase.WRITE
 
     @pytest.mark.anyio
-    async def test_handle_async_request_read_timeout_has_none_phase(self) -> None:
+    async def test_handle_async_request_read_timeout_has_read_headers_phase(self) -> None:
         import httpcore
         from httpx._transports.default import AsyncHTTPTransport
 
@@ -326,6 +343,24 @@ class TestHandleAsyncRequestPhaseMapping:
         request = httpx.Request("GET", "https://example.com")
 
         with pytest.raises(httpx.ReadTimeout) as exc_info:
+            await transport.handle_async_request(request)
+
+        assert exc_info.value.phase == TimeoutPhase.READ_HEADERS
+
+    @pytest.mark.anyio
+    async def test_handle_async_request_pool_timeout_has_none_phase(self) -> None:
+        import httpcore
+        from httpx._transports.default import AsyncHTTPTransport
+
+        transport = AsyncHTTPTransport()
+        transport._pool = MagicMock()
+        transport._pool.handle_async_request = MagicMock(
+            side_effect=httpcore.PoolTimeout("Pool timeout")
+        )
+
+        request = httpx.Request("GET", "https://example.com")
+
+        with pytest.raises(httpx.PoolTimeout) as exc_info:
             await transport.handle_async_request(request)
 
         assert exc_info.value.phase is None
