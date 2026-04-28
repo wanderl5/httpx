@@ -66,7 +66,61 @@ SOCKET_OPTION = typing.Union[
     typing.Tuple[int, int, None, int],
 ]
 
-__all__ = ["AsyncHTTPTransport", "HTTPTransport"]
+__all__ = [
+    "AsyncHTTPTransport",
+    "HTTPTransport",
+    "ConnectionPoolState",
+    "OriginPoolState",
+]
+
+
+@typing.final
+class OriginPoolState:
+    def __init__(
+        self,
+        origin: str,
+        active_connections: int,
+        idle_connections: int,
+        queued_requests: int,
+    ) -> None:
+        self.origin = origin
+        self.active_connections = active_connections
+        self.idle_connections = idle_connections
+        self.queued_requests = queued_requests
+
+    def __repr__(self) -> str:
+        return (
+            f"OriginPoolState(origin={self.origin!r}, "
+            f"active_connections={self.active_connections}, "
+            f"idle_connections={self.idle_connections}, "
+            f"queued_requests={self.queued_requests})"
+        )
+
+
+@typing.final
+class ConnectionPoolState:
+    def __init__(self, origins: typing.Sequence[OriginPoolState]) -> None:
+        self.origins = origins
+
+    @property
+    def total_active_connections(self) -> int:
+        return sum(origin.active_connections for origin in self.origins)
+
+    @property
+    def total_idle_connections(self) -> int:
+        return sum(origin.idle_connections for origin in self.origins)
+
+    @property
+    def total_queued_requests(self) -> int:
+        return sum(origin.queued_requests for origin in self.origins)
+
+    def __repr__(self) -> str:
+        return (
+            f"ConnectionPoolState(origins={self.origins!r}, "
+            f"total_active_connections={self.total_active_connections}, "
+            f"total_idle_connections={self.total_idle_connections}, "
+            f"total_queued_requests={self.total_queued_requests})"
+        )
 
 HTTPCORE_EXC_MAP: dict[type[Exception], type[httpx.HTTPError]] = {}
 
@@ -261,6 +315,49 @@ class HTTPTransport(BaseTransport):
     def close(self) -> None:
         self._pool.close()
 
+    @property
+    def connection_pool_state(self) -> ConnectionPoolState:
+        pool = self._pool
+        origins: dict[str, dict[str, int]] = {}
+
+        if hasattr(pool, "_connections") and hasattr(pool, "_requests"):
+            connections = getattr(pool, "_connections", [])
+            requests = getattr(pool, "_requests", [])
+
+            for conn in connections:
+                origin_attr = getattr(conn, "origin", getattr(conn, "_origin", None))
+                if origin_attr is not None:
+                    origin = origin_attr
+                    origin_str = f"{origin.scheme.decode()}:{origin.host.decode()}:{origin.port}"
+                    if origin_str not in origins:
+                        origins[origin_str] = {"active": 0, "idle": 0, "queued": 0}
+                    if hasattr(conn, "is_idle"):
+                        if conn.is_idle():
+                            origins[origin_str]["idle"] += 1
+                        else:
+                            origins[origin_str]["active"] += 1
+
+            for req in requests:
+                if hasattr(req, "is_queued") and req.is_queued():
+                    if hasattr(req, "request") and hasattr(req.request, "url"):
+                        origin = req.request.url.origin
+                        origin_str = f"{origin.scheme.decode()}:{origin.host.decode()}:{origin.port}"
+                        if origin_str not in origins:
+                            origins[origin_str] = {"active": 0, "idle": 0, "queued": 0}
+                        origins[origin_str]["queued"] += 1
+
+        origin_states = [
+            OriginPoolState(
+                origin=origin,
+                active_connections=state["active"],
+                idle_connections=state["idle"],
+                queued_requests=state["queued"],
+            )
+            for origin, state in origins.items()
+        ]
+
+        return ConnectionPoolState(origin_states)
+
 
 class AsyncResponseStream(AsyncByteStream):
     def __init__(self, httpcore_stream: typing.AsyncIterable[bytes]) -> None:
@@ -404,3 +501,46 @@ class AsyncHTTPTransport(AsyncBaseTransport):
 
     async def aclose(self) -> None:
         await self._pool.aclose()
+
+    @property
+    def connection_pool_state(self) -> ConnectionPoolState:
+        pool = self._pool
+        origins: dict[str, dict[str, int]] = {}
+
+        if hasattr(pool, "_connections") and hasattr(pool, "_requests"):
+            connections = getattr(pool, "_connections", [])
+            requests = getattr(pool, "_requests", [])
+
+            for conn in connections:
+                origin_attr = getattr(conn, "origin", getattr(conn, "_origin", None))
+                if origin_attr is not None:
+                    origin = origin_attr
+                    origin_str = f"{origin.scheme.decode()}:{origin.host.decode()}:{origin.port}"
+                    if origin_str not in origins:
+                        origins[origin_str] = {"active": 0, "idle": 0, "queued": 0}
+                    if hasattr(conn, "is_idle"):
+                        if conn.is_idle():
+                            origins[origin_str]["idle"] += 1
+                        else:
+                            origins[origin_str]["active"] += 1
+
+            for req in requests:
+                if hasattr(req, "is_queued") and req.is_queued():
+                    if hasattr(req, "request") and hasattr(req.request, "url"):
+                        origin = req.request.url.origin
+                        origin_str = f"{origin.scheme.decode()}:{origin.host.decode()}:{origin.port}"
+                        if origin_str not in origins:
+                            origins[origin_str] = {"active": 0, "idle": 0, "queued": 0}
+                        origins[origin_str]["queued"] += 1
+
+        origin_states = [
+            OriginPoolState(
+                origin=origin,
+                active_connections=state["active"],
+                idle_connections=state["idle"],
+                queued_requests=state["queued"],
+            )
+            for origin, state in origins.items()
+        ]
+
+        return ConnectionPoolState(origin_states)
