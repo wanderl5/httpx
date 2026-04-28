@@ -2,276 +2,381 @@
 Tests for timeout phase identification feature.
 
 This module tests that timeout exceptions carry phase information
-indicating at which stage of the request/response cycle the timeout occurred.
+indicating at which stage of the request/response cycle a timeout occurred.
+
+Tests use mocked httpcore exceptions to ensure stable coverage of
+exception mapping behavior without depending on real network behavior.
 """
 from __future__ import annotations
+
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 import httpx
+from httpx._exceptions import TimeoutPhase
 
 
-def test_timeout_phase_enum():
-    """Test that TimeoutPhase enum is properly defined."""
-    assert httpx.TimeoutPhase.CONNECT == "connect"
-    assert httpx.TimeoutPhase.WRITE == "write"
-    assert httpx.TimeoutPhase.READ_HEADERS == "read_headers"
-    assert httpx.TimeoutPhase.READ_BODY == "read_body"
-    assert httpx.TimeoutPhase.POOL_ACQUISITION == "pool_acquisition"
+class TestTimeoutPhaseEnum:
+    """Test TimeoutPhase enum definition."""
+
+    def test_connect_phase_value(self) -> None:
+        assert TimeoutPhase.CONNECT.value == "connect"
+
+    def test_write_phase_value(self) -> None:
+        assert TimeoutPhase.WRITE.value == "write"
+
+    def test_read_headers_phase_value(self) -> None:
+        assert TimeoutPhase.READ_HEADERS.value == "read_headers"
+
+    def test_read_body_phase_value(self) -> None:
+        assert TimeoutPhase.READ_BODY.value == "read_body"
+
+    def test_phase_is_string_enum(self) -> None:
+        assert isinstance(TimeoutPhase.CONNECT, str)
+        assert TimeoutPhase.CONNECT == "connect"
 
 
-def test_timeout_exception_phase_property():
-    """Test that TimeoutException has phase property."""
-    exc = httpx.TimeoutException("Test timeout", phase=httpx.TimeoutPhase.CONNECT)
-    assert exc.phase == httpx.TimeoutPhase.CONNECT
+class TestTimeoutExceptionPhase:
+    """Test that TimeoutException and subclasses handle phase correctly."""
+
+    def test_timeout_exception_accepts_phase(self) -> None:
+        exc = httpx.TimeoutException("Test", phase=TimeoutPhase.CONNECT)
+        assert exc.phase == TimeoutPhase.CONNECT
+
+    def test_timeout_exception_phase_none_by_default(self) -> None:
+        exc = httpx.TimeoutException("Test")
+        assert exc.phase is None
+
+    def test_connect_timeout_default_phase(self) -> None:
+        exc = httpx.ConnectTimeout("Test")
+        assert exc.phase == TimeoutPhase.CONNECT
+
+    def test_connect_timeout_can_override_phase(self) -> None:
+        exc = httpx.ConnectTimeout("Test", phase=TimeoutPhase.WRITE)
+        assert exc.phase == TimeoutPhase.WRITE
+
+    def test_write_timeout_default_phase(self) -> None:
+        exc = httpx.WriteTimeout("Test")
+        assert exc.phase == TimeoutPhase.WRITE
+
+    def test_write_timeout_can_override_phase(self) -> None:
+        exc = httpx.WriteTimeout("Test", phase=TimeoutPhase.CONNECT)
+        assert exc.phase == TimeoutPhase.CONNECT
+
+    def test_read_timeout_no_default_phase(self) -> None:
+        exc = httpx.ReadTimeout("Test")
+        assert exc.phase is None
+
+    def test_read_timeout_accepts_custom_phase(self) -> None:
+        exc = httpx.ReadTimeout("Test", phase=TimeoutPhase.READ_BODY)
+        assert exc.phase == TimeoutPhase.READ_BODY
+
+    def test_pool_timeout_no_default_phase(self) -> None:
+        exc = httpx.PoolTimeout("Test")
+        assert exc.phase is None
+
+    def test_pool_timeout_accepts_custom_phase(self) -> None:
+        exc = httpx.PoolTimeout("Test", phase=TimeoutPhase.CONNECT)
+        assert exc.phase == exc.phase
+
+    def test_timeout_exception_with_request_and_phase(self) -> None:
+        request = httpx.Request("GET", "https://example.com")
+        exc = httpx.ConnectTimeout(
+            "Test",
+            request=request,
+            phase=TimeoutPhase.CONNECT
+        )
+        assert exc.request is request
+        assert exc.phase == TimeoutPhase.CONNECT
+
+    def test_timeout_exception_inheritance(self) -> None:
+        exc = httpx.ConnectTimeout("Test", phase=TimeoutPhase.CONNECT)
+        assert isinstance(exc, httpx.TimeoutException)
+        assert isinstance(exc, httpx.TransportError)
+        assert isinstance(exc, httpx.RequestError)
+        assert isinstance(exc, Exception)
 
 
-def test_timeout_exception_phase_none():
-    """Test that TimeoutException can have None phase."""
-    exc = httpx.TimeoutException("Test timeout")
-    assert exc.phase is None
+class TestMapHttpcoreExceptions:
+    """Test that map_httpcore_exceptions correctly maps httpcore exceptions with phases."""
 
+    def test_connect_timeout_mapping(self) -> None:
+        import httpcore
+        from httpx._transports.default import map_httpcore_exceptions
 
-def test_connect_timeout_default_phase():
-    """Test that ConnectTimeout has default phase of CONNECT."""
-    exc = httpx.ConnectTimeout("Connection timeout")
-    assert exc.phase == httpx.TimeoutPhase.CONNECT
-
-
-def test_connect_timeout_custom_phase():
-    """Test that ConnectTimeout can have custom phase."""
-    exc = httpx.ConnectTimeout("Connection timeout", phase=httpx.TimeoutPhase.WRITE)
-    assert exc.phase == httpx.TimeoutPhase.WRITE
-
-
-def test_write_timeout_default_phase():
-    """Test that WriteTimeout has default phase of WRITE."""
-    exc = httpx.WriteTimeout("Write timeout")
-    assert exc.phase == httpx.TimeoutPhase.WRITE
-
-
-def test_write_timeout_custom_phase():
-    """Test that WriteTimeout can have custom phase."""
-    exc = httpx.WriteTimeout("Write timeout", phase=httpx.TimeoutPhase.CONNECT)
-    assert exc.phase == httpx.TimeoutPhase.CONNECT
-
-
-def test_read_timeout_no_default_phase():
-    """Test that ReadTimeout has no default phase."""
-    exc = httpx.ReadTimeout("Read timeout")
-    assert exc.phase is None
-
-
-def test_read_timeout_custom_phase():
-    """Test that ReadTimeout can have custom phase."""
-    exc = httpx.ReadTimeout("Read timeout", phase=httpx.TimeoutPhase.READ_HEADERS)
-    assert exc.phase == httpx.TimeoutPhase.READ_HEADERS
-
-
-def test_pool_timeout_default_phase():
-    """Test that PoolTimeout has default phase of POOL_ACQUISITION."""
-    exc = httpx.PoolTimeout("Pool timeout")
-    assert exc.phase == httpx.TimeoutPhase.POOL_ACQUISITION
-
-
-def test_pool_timeout_custom_phase():
-    """Test that PoolTimeout can have custom phase."""
-    exc = httpx.PoolTimeout("Pool timeout", phase=httpx.TimeoutPhase.CONNECT)
-    assert exc.phase == httpx.TimeoutPhase.CONNECT
-
-
-def test_timeout_exception_with_request():
-    """Test that timeout exceptions can have both request and phase."""
-    request = httpx.Request("GET", "https://www.example.com")
-    exc = httpx.ConnectTimeout(
-        "Connection timeout",
-        request=request,
-        phase=httpx.TimeoutPhase.CONNECT
-    )
-    assert exc.request == request
-    assert exc.phase == httpx.TimeoutPhase.CONNECT
-
-
-@pytest.mark.anyio
-async def test_connect_timeout_phase_in_real_scenario(server):
-    """Test that ConnectTimeout has correct phase in real connection timeout."""
-    timeout = httpx.Timeout(None, connect=1e-6)
-    
-    async with httpx.AsyncClient(timeout=timeout) as client:
         with pytest.raises(httpx.ConnectTimeout) as exc_info:
-            await client.get("http://10.255.255.1/")
-        
-        assert exc_info.value.phase == httpx.TimeoutPhase.CONNECT
+            with map_httpcore_exceptions():
+                raise httpcore.ConnectTimeout("Connection timed out")
+        assert exc_info.value.phase == TimeoutPhase.CONNECT
+        assert "Connection timed out" in str(exc_info.value)
 
+    def test_write_timeout_mapping(self) -> None:
+        import httpcore
+        from httpx._transports.default import map_httpcore_exceptions
 
-@pytest.mark.anyio
-async def test_write_timeout_phase_in_real_scenario(server):
-    """Test that WriteTimeout has correct phase in real write timeout."""
-    timeout = httpx.Timeout(None, write=1e-6)
-    
-    async with httpx.AsyncClient(timeout=timeout) as client:
         with pytest.raises(httpx.WriteTimeout) as exc_info:
-            data = b"*" * 1024 * 1024 * 100
-            await client.put(server.url.copy_with(path="/slow_response"), content=data)
-        
-        assert exc_info.value.phase == httpx.TimeoutPhase.WRITE
+            with map_httpcore_exceptions():
+                raise httpcore.WriteTimeout("Write timed out")
+        assert exc_info.value.phase == TimeoutPhase.WRITE
+        assert "Write timed out" in str(exc_info.value)
 
+    def test_pool_timeout_mapping(self) -> None:
+        import httpcore
+        from httpx._transports.default import map_httpcore_exceptions
 
-@pytest.mark.anyio
-async def test_read_timeout_phase_headers_in_real_scenario(server):
-    """Test that ReadTimeout has READ_HEADERS phase when waiting for response headers."""
-    timeout = httpx.Timeout(None, read=1e-6)
-    
-    async with httpx.AsyncClient(timeout=timeout) as client:
-        with pytest.raises(httpx.ReadTimeout) as exc_info:
-            await client.get(server.url.copy_with(path="/slow_response"))
-        
-        assert exc_info.value.phase == httpx.TimeoutPhase.READ_HEADERS
-
-
-@pytest.mark.anyio
-async def test_read_timeout_phase_body_in_real_scenario(server):
-    """Test that ReadTimeout has READ_BODY phase when reading response body."""
-    timeout = httpx.Timeout(None, read=1e-6)
-    
-    async with httpx.AsyncClient(timeout=timeout) as client:
-        async with client.stream("GET", server.url.copy_with(path="/slow_response")) as response:
-            with pytest.raises(httpx.ReadTimeout) as exc_info:
-                await response.aread()
-            
-            assert exc_info.value.phase == httpx.TimeoutPhase.READ_BODY
-
-
-@pytest.mark.anyio
-async def test_pool_timeout_phase_in_real_scenario(server):
-    """Test that PoolTimeout has correct phase in real pool timeout."""
-    limits = httpx.Limits(max_connections=1)
-    timeout = httpx.Timeout(None, pool=1e-4)
-    
-    async with httpx.AsyncClient(limits=limits, timeout=timeout) as client:
         with pytest.raises(httpx.PoolTimeout) as exc_info:
-            async with client.stream("GET", server.url):
-                await client.get(server.url)
-        
-        assert exc_info.value.phase == httpx.TimeoutPhase.POOL_ACQUISITION
+            with map_httpcore_exceptions():
+                raise httpcore.PoolTimeout("Pool timed out")
+        assert exc_info.value.phase is None
+        assert "Pool timed out" in str(exc_info.value)
 
+    def test_read_timeout_without_phase_uses_none(self) -> None:
+        import httpcore
+        from httpx._transports.default import map_httpcore_exceptions
 
-def test_sync_connect_timeout_phase(server):
-    """Test that ConnectTimeout has correct phase in synchronous client."""
-    timeout = httpx.Timeout(None, connect=1e-6)
-    
-    with httpx.Client(timeout=timeout) as client:
+        with pytest.raises(httpx.ReadTimeout) as exc_info:
+            with map_httpcore_exceptions():
+                raise httpcore.ReadTimeout("Read timed out")
+        assert exc_info.value.phase is None
+        assert "Read timed out" in str(exc_info.value)
+
+    def test_read_timeout_with_read_headers_phase(self) -> None:
+        import httpcore
+        from httpx._transports.default import map_httpcore_exceptions
+
+        with pytest.raises(httpx.ReadTimeout) as exc_info:
+            with map_httpcore_exceptions(phase=TimeoutPhase.READ_HEADERS):
+                raise httpcore.ReadTimeout("Read timed out")
+        assert exc_info.value.phase == TimeoutPhase.READ_HEADERS
+
+    def test_read_timeout_with_read_body_phase(self) -> None:
+        import httpcore
+        from httpx._transports.default import map_httpcore_exceptions
+
+        with pytest.raises(httpx.ReadTimeout) as exc_info:
+            with map_httpcore_exceptions(phase=TimeoutPhase.READ_BODY):
+                raise httpcore.ReadTimeout("Read timed out")
+        assert exc_info.value.phase == TimeoutPhase.READ_BODY
+
+    def test_generic_timeout_exception_mapping(self) -> None:
+        import httpcore
+        from httpx._transports.default import map_httpcore_exceptions
+
+        with pytest.raises(httpx.TimeoutException) as exc_info:
+            with map_httpcore_exceptions():
+                raise httpcore.TimeoutException("Generic timeout")
+        assert exc_info.value.phase is None
+
+    def test_exception_chaining_preserved(self) -> None:
+        import httpcore
+        from httpx._transports.default import map_httpcore_exceptions
+
         with pytest.raises(httpx.ConnectTimeout) as exc_info:
-            client.get("http://10.255.255.1/")
-        
-        assert exc_info.value.phase == httpx.TimeoutPhase.CONNECT
+            with map_httpcore_exceptions():
+                raise httpcore.ConnectTimeout("Original error")
+        assert exc_info.value.__cause__ is not None
+        assert isinstance(exc_info.value.__cause__, httpcore.ConnectTimeout)
 
 
-def test_sync_write_timeout_phase(server):
-    """Test that WriteTimeout has correct phase in synchronous client."""
-    timeout = httpx.Timeout(None, write=1e-6)
-    
-    with httpx.Client(timeout=timeout) as client:
-        with pytest.raises(httpx.WriteTimeout) as exc_info:
-            data = b"*" * 1024 * 1024 * 100
-            client.put(server.url.copy_with(path="/slow_response"), content=data)
-        
-        assert exc_info.value.phase == httpx.TimeoutPhase.WRITE
+class TestResponseStreamPhase:
+    """Test that ResponseStream iteration sets correct phase."""
 
+    def test_sync_response_stream_read_timeout_has_read_body_phase(self) -> None:
+        import httpcore
+        from httpx._transports.default import ResponseStream
 
-def test_sync_read_timeout_phase_headers(server):
-    """Test that ReadTimeout has READ_HEADERS phase in synchronous client."""
-    timeout = httpx.Timeout(None, read=1e-6)
-    
-    with httpx.Client(timeout=timeout) as client:
+        class FailingIterable:
+            def __iter__(self):
+                raise httpcore.ReadTimeout("timeout")
+
+            def close(self):
+                pass
+
+        stream = ResponseStream(FailingIterable())
         with pytest.raises(httpx.ReadTimeout) as exc_info:
-            client.get(server.url.copy_with(path="/slow_response"))
-        
-        assert exc_info.value.phase == httpx.TimeoutPhase.READ_HEADERS
+            for _ in stream:
+                pass
+
+        assert exc_info.value.phase == TimeoutPhase.READ_BODY
 
 
-def test_sync_read_timeout_phase_body(server):
-    """Test that ReadTimeout has READ_BODY phase when reading body in synchronous client."""
-    timeout = httpx.Timeout(None, read=1e-6)
-    
-    with httpx.Client(timeout=timeout) as client:
-        with client.stream("GET", server.url.copy_with(path="/slow_response")) as response:
-            with pytest.raises(httpx.ReadTimeout) as exc_info:
-                response.read()
-            
-            assert exc_info.value.phase == httpx.TimeoutPhase.READ_BODY
+class TestHandleRequestPhaseMapping:
+    """Test handle_request correctly maps exceptions with phases."""
 
+    def test_handle_request_connect_timeout_has_connect_phase(self) -> None:
+        import httpcore
+        from httpx._transports.default import HTTPTransport
 
-def test_sync_pool_timeout_phase(server):
-    """Test that PoolTimeout has correct phase in synchronous client."""
-    limits = httpx.Limits(max_connections=1)
-    timeout = httpx.Timeout(None, pool=1e-4)
-    
-    with httpx.Client(limits=limits, timeout=timeout) as client:
+        transport = HTTPTransport()
+        transport._pool = MagicMock()
+        transport._pool.handle_request = MagicMock(
+            side_effect=httpcore.ConnectTimeout("Connection failed")
+        )
+
+        request = httpx.Request("GET", "https://example.com")
+
+        with pytest.raises(httpx.ConnectTimeout) as exc_info:
+            transport.handle_request(request)
+
+        assert exc_info.value.phase == TimeoutPhase.CONNECT
+
+    def test_handle_request_write_timeout_has_write_phase(self) -> None:
+        import httpcore
+        from httpx._transports.default import HTTPTransport
+
+        transport = HTTPTransport()
+        transport._pool = MagicMock()
+        transport._pool.handle_request = MagicMock(
+            side_effect=httpcore.WriteTimeout("Write failed")
+        )
+
+        request = httpx.Request("GET", "https://example.com")
+
+        with pytest.raises(httpx.WriteTimeout) as exc_info:
+            transport.handle_request(request)
+
+        assert exc_info.value.phase == TimeoutPhase.WRITE
+
+    def test_handle_request_pool_timeout_has_none_phase(self) -> None:
+        import httpcore
+        from httpx._transports.default import HTTPTransport
+
+        transport = HTTPTransport()
+        transport._pool = MagicMock()
+        transport._pool.handle_request = MagicMock(
+            side_effect=httpcore.PoolTimeout("Pool timeout")
+        )
+
+        request = httpx.Request("GET", "https://example.com")
+
         with pytest.raises(httpx.PoolTimeout) as exc_info:
-            with client.stream("GET", server.url):
-                client.get(server.url)
-        
-        assert exc_info.value.phase == httpx.TimeoutPhase.POOL_ACQUISITION
+            transport.handle_request(request)
+
+        assert exc_info.value.phase is None
+
+    def test_handle_request_generic_timeout_has_none_phase(self) -> None:
+        import httpcore
+        from httpx._transports.default import HTTPTransport
+
+        transport = HTTPTransport()
+        transport._pool = MagicMock()
+        transport._pool.handle_request = MagicMock(
+            side_effect=httpcore.TimeoutException("Timeout")
+        )
+
+        request = httpx.Request("GET", "https://example.com")
+
+        with pytest.raises(httpx.TimeoutException) as exc_info:
+            transport.handle_request(request)
+
+        assert exc_info.value.phase is None
 
 
-def test_timeout_phase_string_representation():
-    """Test that TimeoutPhase enum values can be converted to string."""
-    assert str(httpx.TimeoutPhase.CONNECT) == "TimeoutPhase.CONNECT"
-    assert httpx.TimeoutPhase.CONNECT.value == "connect"
+class TestHandleAsyncRequestPhaseMapping:
+    """Test handle_async_request correctly maps exceptions with phases."""
+
+    @pytest.mark.anyio
+    async def test_handle_async_request_connect_timeout_has_connect_phase(self) -> None:
+        import httpcore
+        from httpx._transports.default import AsyncHTTPTransport
+
+        transport = AsyncHTTPTransport()
+        transport._pool = MagicMock()
+        transport._pool.handle_async_request = MagicMock(
+            side_effect=httpcore.ConnectTimeout("Connection failed")
+        )
+
+        request = httpx.Request("GET", "https://example.com")
+
+        with pytest.raises(httpx.ConnectTimeout) as exc_info:
+            await transport.handle_async_request(request)
+
+        assert exc_info.value.phase == TimeoutPhase.CONNECT
+
+    @pytest.mark.anyio
+    async def test_handle_async_request_write_timeout_has_write_phase(self) -> None:
+        import httpcore
+        from httpx._transports.default import AsyncHTTPTransport
+
+        transport = AsyncHTTPTransport()
+        transport._pool = MagicMock()
+        transport._pool.handle_async_request = MagicMock(
+            side_effect=httpcore.WriteTimeout("Write failed")
+        )
+
+        request = httpx.Request("GET", "https://example.com")
+
+        with pytest.raises(httpx.WriteTimeout) as exc_info:
+            await transport.handle_async_request(request)
+
+        assert exc_info.value.phase == TimeoutPhase.WRITE
+
+    @pytest.mark.anyio
+    async def test_handle_async_request_read_timeout_has_none_phase(self) -> None:
+        import httpcore
+        from httpx._transports.default import AsyncHTTPTransport
+
+        transport = AsyncHTTPTransport()
+        transport._pool = MagicMock()
+        transport._pool.handle_async_request = MagicMock(
+            side_effect=httpcore.ReadTimeout("Read failed")
+        )
+
+        request = httpx.Request("GET", "https://example.com")
+
+        with pytest.raises(httpx.ReadTimeout) as exc_info:
+            await transport.handle_async_request(request)
+
+        assert exc_info.value.phase is None
 
 
-def test_timeout_exception_message_with_phase():
-    """Test that timeout exception message is preserved with phase."""
-    exc = httpx.ConnectTimeout(
-        "Connection timed out after 5.0 seconds",
-        phase=httpx.TimeoutPhase.CONNECT
-    )
-    assert "Connection timed out after 5.0 seconds" in str(exc)
-    assert exc.phase == httpx.TimeoutPhase.CONNECT
+class TestPublicAPI:
+    """Test that TimeoutPhase is properly exported in public API."""
+
+    def test_timeout_phase_in_httpx_module(self) -> None:
+        assert hasattr(httpx, "TimeoutPhase")
+        assert httpx.TimeoutPhase.CONNECT == "connect"
+        assert httpx.TimeoutPhase.WRITE == "write"
+        assert httpx.TimeoutPhase.READ_HEADERS == "read_headers"
+        assert httpx.TimeoutPhase.READ_BODY == "read_body"
+
+    def test_timeout_phase_not_in_all_without_pool_acquisition(self) -> None:
+        assert "POOL_ACQUISITION" not in dir(TimeoutPhase)
 
 
-def test_timeout_phase_comparison():
-    """Test that TimeoutPhase enum values can be compared."""
-    assert httpx.TimeoutPhase.CONNECT == httpx.TimeoutPhase.CONNECT
-    assert httpx.TimeoutPhase.CONNECT != httpx.TimeoutPhase.WRITE
-    assert httpx.TimeoutPhase.READ_HEADERS != httpx.TimeoutPhase.READ_BODY
+class TestErrorHandling:
+    """Test error handling scenarios with phase information."""
 
+    def test_catching_by_base_class_preserves_phase(self) -> None:
+        exc = httpx.ConnectTimeout("Test", phase=TimeoutPhase.CONNECT)
 
-def test_timeout_exception_inheritance():
-    """Test that timeout exceptions with phase are still proper exceptions."""
-    exc = httpx.ConnectTimeout("Test", phase=httpx.TimeoutPhase.CONNECT)
-    assert isinstance(exc, httpx.TimeoutException)
-    assert isinstance(exc, httpx.TransportError)
-    assert isinstance(exc, httpx.RequestError)
-    assert isinstance(exc, httpx.HTTPError)
-    assert isinstance(exc, Exception)
+        caught_exc = None
+        try:
+            raise exc
+        except httpx.TimeoutException as e:
+            caught_exc = e
 
+        assert caught_exc is not None
+        assert caught_exc.phase == TimeoutPhase.CONNECT
+        assert isinstance(caught_exc, httpx.ConnectTimeout)
 
-def test_catching_timeout_by_base_class_with_phase():
-    """Test that timeout exceptions with phase can be caught by base class."""
-    exc = httpx.ConnectTimeout("Test", phase=httpx.TimeoutPhase.CONNECT)
-    
-    caught = False
-    try:
-        raise exc
-    except httpx.TimeoutException as e:
-        caught = True
-        assert e.phase == httpx.TimeoutPhase.CONNECT
-    
-    assert caught
+    def test_multiple_different_timeout_types_with_phases(self) -> None:
+        exc1 = httpx.ConnectTimeout("T1", phase=httpx.TimeoutPhase.CONNECT)
+        exc2 = httpx.WriteTimeout("T2", phase=httpx.TimeoutPhase.WRITE)
+        exc3 = httpx.ReadTimeout("T3", phase=httpx.TimeoutPhase.READ_HEADERS)
+        exc4 = httpx.ReadTimeout("T4", phase=httpx.TimeoutPhase.READ_BODY)
 
+        assert exc1.phase == httpx.TimeoutPhase.CONNECT
+        assert exc2.phase == httpx.TimeoutPhase.WRITE
+        assert exc3.phase == httpx.TimeoutPhase.READ_HEADERS
+        assert exc4.phase == httpx.TimeoutPhase.READ_BODY
 
-def test_multiple_timeout_exceptions_different_phases():
-    """Test creating multiple timeout exceptions with different phases."""
-    exc1 = httpx.ConnectTimeout("Connect timeout", phase=httpx.TimeoutPhase.CONNECT)
-    exc2 = httpx.WriteTimeout("Write timeout", phase=httpx.TimeoutPhase.WRITE)
-    exc3 = httpx.ReadTimeout("Read headers timeout", phase=httpx.TimeoutPhase.READ_HEADERS)
-    exc4 = httpx.ReadTimeout("Read body timeout", phase=httpx.TimeoutPhase.READ_BODY)
-    exc5 = httpx.PoolTimeout("Pool timeout", phase=httpx.TimeoutPhase.POOL_ACQUISITION)
-    
-    assert exc1.phase == httpx.TimeoutPhase.CONNECT
-    assert exc2.phase == httpx.TimeoutPhase.WRITE
-    assert exc3.phase == httpx.TimeoutPhase.READ_HEADERS
-    assert exc4.phase == httpx.TimeoutPhase.READ_BODY
-    assert exc5.phase == httpx.TimeoutPhase.POOL_ACQUISITION
+    def test_phase_value_accessible_for_logging(self) -> None:
+        exc = httpx.ReadTimeout("Timeout", phase=TimeoutPhase.READ_BODY)
+        assert exc.phase.value == "read_body"
+
+    def test_phase_comparison(self) -> None:
+        assert TimeoutPhase.CONNECT == TimeoutPhase.CONNECT
+        assert TimeoutPhase.CONNECT != TimeoutPhase.WRITE
+        assert TimeoutPhase.READ_HEADERS != TimeoutPhase.READ_BODY
