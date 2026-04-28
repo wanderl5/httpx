@@ -115,9 +115,12 @@ def map_httpcore_exceptions(
             raise
 
         message = str(exc)
-        
+
         if issubclass(mapped_exc, TimeoutException):
-            raise mapped_exc(message, phase=phase) from exc
+            if phase is not None:
+                raise mapped_exc(message, phase=phase) from exc
+            else:
+                raise mapped_exc(message) from exc
         else:
             raise mapped_exc(message) from exc
 
@@ -250,7 +253,7 @@ class HTTPTransport(BaseTransport):
             content=request.stream,
             extensions=request.extensions,
         )
-        with map_httpcore_exceptions(phase=TimeoutPhase.READ_HEADERS):
+        with map_httpcore_exceptions():
             resp = self._pool.handle_request(req)
 
         assert isinstance(resp.stream, typing.Iterable)
@@ -394,7 +397,7 @@ class AsyncHTTPTransport(AsyncBaseTransport):
             content=request.stream,
             extensions=request.extensions,
         )
-        with map_httpcore_exceptions(phase=TimeoutPhase.READ_HEADERS):
+        with map_httpcore_exceptions():
             resp = await self._pool.handle_async_request(req)
 
         assert isinstance(resp.stream, typing.AsyncIterable)

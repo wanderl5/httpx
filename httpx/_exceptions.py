@@ -44,15 +44,14 @@ if typing.TYPE_CHECKING:
 class TimeoutPhase(str, enum.Enum):
     """
     Enumeration of timeout phases.
-    
+
     Indicates at which stage of the request/response cycle a timeout occurred.
     """
-    
+
     CONNECT = "connect"
     WRITE = "write"
     READ_HEADERS = "read_headers"
     READ_BODY = "read_body"
-    POOL_ACQUISITION = "pool_acquisition"
 
 __all__ = [
     "CloseError",
@@ -233,8 +232,6 @@ class PoolTimeout(TimeoutException):
         request: Request | None = None,
         phase: TimeoutPhase | None = None,
     ) -> None:
-        if phase is None:
-            phase = TimeoutPhase.POOL_ACQUISITION
         super().__init__(message, request=request, phase=phase)
 
 
