@@ -1,11 +1,12 @@
 """
 Custom transports, with nicely configured defaults.
 
-The following additional keyword arguments are currently supported by httpcore...
+The following additional keyword arguments are currently supported...
 
 * uds: str
 * local_address: str
-* retries: int
+* retries: int (deprecated, use retry_config instead)
+* retry_config: RetryConfig
 
 Example usages...
 
@@ -14,6 +15,12 @@ mounts = {
     "all://": httpx.HTTPTransport(http2=True),
     "all://*example.org": httpx.HTTPTransport()
 }
+
+# Using retry configuration.
+from httpx import RetryConfig
+retry_config = RetryConfig(max_retries=3, retry_status_codes=[500, 503])
+transport = httpx.HTTPTransport(retry_config=retry_config)
+client = httpx.Client(transport=transport)
 
 # Using advanced httpcore configuration, with connection retries.
 transport = httpx.HTTPTransport(retries=1)
@@ -153,12 +160,26 @@ class HTTPTransport(BaseTransport):
         proxy: ProxyTypes | None = None,
         uds: str | None = None,
         local_address: str | None = None,
+        retries: int = 0,
+        retry_config: RetryConfig = DEFAULT_RETRY_CONFIG,
         socket_options: typing.Iterable[SOCKET_OPTION] | None = None,
     ) -> None:
         import httpcore
+        import warnings
 
         proxy = Proxy(url=proxy) if isinstance(proxy, (str, URL)) else proxy
         ssl_context = create_ssl_context(verify=verify, cert=cert, trust_env=trust_env)
+
+        if retries != 0:
+            warnings.warn(
+                "The 'retries' argument is deprecated. Use 'retry_config' instead.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+            if retry_config == DEFAULT_RETRY_CONFIG:
+                retry_config = RetryConfig(max_retries=retries)
+
+        self._retry_config = retry_config
 
         if proxy is None:
             self._pool = httpcore.ConnectionPool(
@@ -235,14 +256,10 @@ class HTTPTransport(BaseTransport):
         with map_httpcore_exceptions():
             self._pool.__exit__(exc_type, exc_value, traceback)
 
-    def handle_request(
-        self,
-        request: Request,
-    ) -> Response:
-        assert isinstance(request.stream, SyncByteStream)
+    def _create_httpcore_request(self, request: Request) -> typing.Any:
         import httpcore
 
-        req = httpcore.Request(
+        return httpcore.Request(
             method=request.method,
             url=httpcore.URL(
                 scheme=request.url.raw_scheme,
@@ -254,17 +271,65 @@ class HTTPTransport(BaseTransport):
             content=request.stream,
             extensions=request.extensions,
         )
-        with map_httpcore_exceptions():
-            resp = self._pool.handle_request(req)
 
-        assert isinstance(resp.stream, typing.Iterable)
+    def handle_request(
+        self,
+        request: Request,
+    ) -> Response:
+        assert isinstance(request.stream, SyncByteStream)
 
-        return Response(
-            status_code=resp.status,
-            headers=resp.headers,
-            stream=ResponseStream(resp.stream),
-            extensions=resp.extensions,
-        )
+        retry_count = 0
+        last_exception: Exception | None = None
+        last_response: Response | None = None
+        retry_config = self._retry_config
+
+        while retry_count <= retry_config.max_retries:
+            try:
+                req = self._create_httpcore_request(request)
+                with map_httpcore_exceptions():
+                    resp = self._pool.handle_request(req)
+
+                assert isinstance(resp.stream, typing.Iterable)
+
+                response = Response(
+                    status_code=resp.status,
+                    headers=resp.headers,
+                    stream=ResponseStream(resp.stream),
+                    extensions=resp.extensions,
+                )
+
+                if (
+                    response.status_code in retry_config.retry_status_codes
+                    and retry_count < retry_config.max_retries
+                ):
+                    response.close()
+                    last_response = response
+                    retry_count += 1
+                    backoff = retry_config.get_backoff_time(retry_count)
+                    jitter = random.uniform(0, backoff * 0.1)
+                    time.sleep(backoff + jitter)
+                    continue
+
+                return response
+
+            except (ConnectError, ConnectTimeout, NetworkError) as exc:
+                last_exception = exc
+                if retry_count < retry_config.max_retries:
+                    retry_count += 1
+                    backoff = retry_config.get_backoff_time(retry_count)
+                    jitter = random.uniform(0, backoff * 0.1)
+                    time.sleep(backoff + jitter)
+                    continue
+                raise
+
+        if last_exception:
+            raise last_exception
+        if last_response:
+            raise RuntimeError(
+                f"Retry exhausted after {retry_config.max_retries} attempts. "
+                f"Last response: {last_response.status_code}"
+            )
+        raise RuntimeError("Unexpected retry loop exit")
 
     def close(self) -> None:
         self._pool.close()
@@ -296,12 +361,26 @@ class AsyncHTTPTransport(AsyncBaseTransport):
         proxy: ProxyTypes | None = None,
         uds: str | None = None,
         local_address: str | None = None,
+        retries: int = 0,
+        retry_config: RetryConfig = DEFAULT_RETRY_CONFIG,
         socket_options: typing.Iterable[SOCKET_OPTION] | None = None,
     ) -> None:
         import httpcore
+        import warnings
 
         proxy = Proxy(url=proxy) if isinstance(proxy, (str, URL)) else proxy
         ssl_context = create_ssl_context(verify=verify, cert=cert, trust_env=trust_env)
+
+        if retries != 0:
+            warnings.warn(
+                "The 'retries' argument is deprecated. Use 'retry_config' instead.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+            if retry_config == DEFAULT_RETRY_CONFIG:
+                retry_config = RetryConfig(max_retries=retries)
+
+        self._retry_config = retry_config
 
         if proxy is None:
             self._pool = httpcore.AsyncConnectionPool(
@@ -378,14 +457,10 @@ class AsyncHTTPTransport(AsyncBaseTransport):
         with map_httpcore_exceptions():
             await self._pool.__aexit__(exc_type, exc_value, traceback)
 
-    async def handle_async_request(
-        self,
-        request: Request,
-    ) -> Response:
-        assert isinstance(request.stream, AsyncByteStream)
+    def _create_httpcore_request(self, request: Request) -> typing.Any:
         import httpcore
 
-        req = httpcore.Request(
+        return httpcore.Request(
             method=request.method,
             url=httpcore.URL(
                 scheme=request.url.raw_scheme,
@@ -397,17 +472,66 @@ class AsyncHTTPTransport(AsyncBaseTransport):
             content=request.stream,
             extensions=request.extensions,
         )
-        with map_httpcore_exceptions():
-            resp = await self._pool.handle_async_request(req)
 
-        assert isinstance(resp.stream, typing.AsyncIterable)
+    async def handle_async_request(
+        self,
+        request: Request,
+    ) -> Response:
+        assert isinstance(request.stream, AsyncByteStream)
+        import asyncio
 
-        return Response(
-            status_code=resp.status,
-            headers=resp.headers,
-            stream=AsyncResponseStream(resp.stream),
-            extensions=resp.extensions,
-        )
+        retry_count = 0
+        last_exception: Exception | None = None
+        last_response: Response | None = None
+        retry_config = self._retry_config
+
+        while retry_count <= retry_config.max_retries:
+            try:
+                req = self._create_httpcore_request(request)
+                with map_httpcore_exceptions():
+                    resp = await self._pool.handle_async_request(req)
+
+                assert isinstance(resp.stream, typing.AsyncIterable)
+
+                response = Response(
+                    status_code=resp.status,
+                    headers=resp.headers,
+                    stream=AsyncResponseStream(resp.stream),
+                    extensions=resp.extensions,
+                )
+
+                if (
+                    response.status_code in retry_config.retry_status_codes
+                    and retry_count < retry_config.max_retries
+                ):
+                    await response.aclose()
+                    last_response = response
+                    retry_count += 1
+                    backoff = retry_config.get_backoff_time(retry_count)
+                    jitter = random.uniform(0, backoff * 0.1)
+                    await asyncio.sleep(backoff + jitter)
+                    continue
+
+                return response
+
+            except (ConnectError, ConnectTimeout, NetworkError) as exc:
+                last_exception = exc
+                if retry_count < retry_config.max_retries:
+                    retry_count += 1
+                    backoff = retry_config.get_backoff_time(retry_count)
+                    jitter = random.uniform(0, backoff * 0.1)
+                    await asyncio.sleep(backoff + jitter)
+                    continue
+                raise
+
+        if last_exception:
+            raise last_exception
+        if last_response:
+            raise RuntimeError(
+                f"Retry exhausted after {retry_config.max_retries} attempts. "
+                f"Last response: {last_response.status_code}"
+            )
+        raise RuntimeError("Unexpected retry loop exit")
 
     async def aclose(self) -> None:
         await self._pool.aclose()
