@@ -1272,6 +1272,23 @@ class Client(BaseClient):
                 if transport is not None:
                     transport.close()
 
+    @property
+    def connection_pool_state(self) -> "httpx.ConnectionPoolState":
+        from ._transports.default import ConnectionPoolState
+
+        states: list["httpx.OriginPoolState"] = []
+
+        if hasattr(self._transport, "connection_pool_state"):
+            state = self._transport.connection_pool_state
+            states.extend(state.origins)
+
+        for transport in self._mounts.values():
+            if transport is not None and hasattr(transport, "connection_pool_state"):
+                state = transport.connection_pool_state
+                states.extend(state.origins)
+
+        return ConnectionPoolState(states)
+
     def __enter__(self: T) -> T:
         if self._state != ClientState.UNOPENED:
             msg = {
@@ -1986,6 +2003,23 @@ class AsyncClient(BaseClient):
             for proxy in self._mounts.values():
                 if proxy is not None:
                     await proxy.aclose()
+
+    @property
+    def connection_pool_state(self) -> "httpx.ConnectionPoolState":
+        from ._transports.default import ConnectionPoolState
+
+        states: list["httpx.OriginPoolState"] = []
+
+        if hasattr(self._transport, "connection_pool_state"):
+            state = self._transport.connection_pool_state
+            states.extend(state.origins)
+
+        for transport in self._mounts.values():
+            if transport is not None and hasattr(transport, "connection_pool_state"):
+                state = transport.connection_pool_state
+                states.extend(state.origins)
+
+        return ConnectionPoolState(states)
 
     async def __aenter__(self: U) -> U:
         if self._state != ClientState.UNOPENED:

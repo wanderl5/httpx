@@ -9,7 +9,9 @@ __all__ = [
     "AsyncBaseTransport",
     "BaseTransport",
     "AsyncHTTPTransport",
+    "ConnectionPoolState",
     "HTTPTransport",
     "MockTransport",
+    "OriginPoolState",
     "WSGITransport",
 ]
