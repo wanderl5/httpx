@@ -27,6 +27,8 @@ client = httpx.Client(transport=transport)
 from __future__ import annotations
 
 import contextlib
+import random
+import time
 import typing
 from types import TracebackType
 
@@ -35,7 +37,14 @@ if typing.TYPE_CHECKING:
 
     import httpx  # pragma: no cover
 
-from .._config import DEFAULT_LIMITS, Limits, Proxy, create_ssl_context
+from .._config import (
+    DEFAULT_LIMITS,
+    DEFAULT_RETRY_CONFIG,
+    Limits,
+    Proxy,
+    RetryConfig,
+    create_ssl_context,
+)
 from .._exceptions import (
     ConnectError,
     ConnectTimeout,
@@ -144,7 +153,6 @@ class HTTPTransport(BaseTransport):
         proxy: ProxyTypes | None = None,
         uds: str | None = None,
         local_address: str | None = None,
-        retries: int = 0,
         socket_options: typing.Iterable[SOCKET_OPTION] | None = None,
     ) -> None:
         import httpcore
@@ -162,7 +170,7 @@ class HTTPTransport(BaseTransport):
                 http2=http2,
                 uds=uds,
                 local_address=local_address,
-                retries=retries,
+                retries=0,
                 socket_options=socket_options,
             )
         elif proxy.url.scheme in ("http", "https"):
@@ -288,7 +296,6 @@ class AsyncHTTPTransport(AsyncBaseTransport):
         proxy: ProxyTypes | None = None,
         uds: str | None = None,
         local_address: str | None = None,
-        retries: int = 0,
         socket_options: typing.Iterable[SOCKET_OPTION] | None = None,
     ) -> None:
         import httpcore
@@ -306,7 +313,7 @@ class AsyncHTTPTransport(AsyncBaseTransport):
                 http2=http2,
                 uds=uds,
                 local_address=local_address,
-                retries=retries,
+                retries=0,
                 socket_options=socket_options,
             )
         elif proxy.url.scheme in ("http", "https"):

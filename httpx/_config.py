@@ -10,7 +10,7 @@ from ._urls import URL
 if typing.TYPE_CHECKING:
     import ssl  # pragma: no cover
 
-__all__ = ["Limits", "Proxy", "Timeout", "create_ssl_context"]
+__all__ = ["Limits", "Proxy", "Timeout", "RetryConfig", "create_ssl_context"]
 
 
 class UnsetType:
@@ -246,3 +246,42 @@ class Proxy:
 DEFAULT_TIMEOUT_CONFIG = Timeout(timeout=5.0)
 DEFAULT_LIMITS = Limits(max_connections=100, max_keepalive_connections=20)
 DEFAULT_MAX_REDIRECTS = 20
+
+
+class RetryConfig:
+    def __init__(
+        self,
+        *,
+        max_retries: int = 0,
+        retry_status_codes: typing.Sequence[int] | None = None,
+        backoff_factor: float = 1.0,
+    ) -> None:
+        self.max_retries = max_retries
+        self.retry_status_codes = (
+            retry_status_codes
+            if retry_status_codes is not None
+            else (500, 502, 503, 504)
+        )
+        self.backoff_factor = backoff_factor
+
+    def get_backoff_time(self, retry_number: int) -> float:
+        return self.backoff_factor * (2**retry_number)
+
+    def __eq__(self, other: typing.Any) -> bool:
+        return (
+            isinstance(other, self.__class__)
+            and self.max_retries == other.max_retries
+            and self.retry_status_codes == other.retry_status_codes
+            and self.backoff_factor == other.backoff_factor
+        )
+
+    def __repr__(self) -> str:
+        class_name = self.__class__.__name__
+        return (
+            f"{class_name}(max_retries={self.max_retries}, "
+            f"retry_status_codes={self.retry_status_codes}, "
+            f"backoff_factor={self.backoff_factor})"
+        )
+
+
+DEFAULT_RETRY_CONFIG = RetryConfig(max_retries=0)

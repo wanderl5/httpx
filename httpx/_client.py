@@ -14,9 +14,11 @@ from ._auth import Auth, BasicAuth, FunctionAuth
 from ._config import (
     DEFAULT_LIMITS,
     DEFAULT_MAX_REDIRECTS,
+    DEFAULT_RETRY_CONFIG,
     DEFAULT_TIMEOUT_CONFIG,
     Limits,
     Proxy,
+    RetryConfig,
     Timeout,
 )
 from ._decoders import SUPPORTED_DECODERS
@@ -200,6 +202,7 @@ class BaseClient:
         base_url: URL | str = "",
         trust_env: bool = True,
         default_encoding: str | typing.Callable[[bytes], str] = "utf-8",
+        retry_config: RetryConfig = DEFAULT_RETRY_CONFIG,
     ) -> None:
         event_hooks = {} if event_hooks is None else event_hooks
 
@@ -219,6 +222,7 @@ class BaseClient:
         self._trust_env = trust_env
         self._default_encoding = default_encoding
         self._state = ClientState.UNOPENED
+        self._retry_config = retry_config
 
     @property
     def is_closed(self) -> bool:
@@ -658,6 +662,7 @@ class Client(BaseClient):
         base_url: URL | str = "",
         transport: BaseTransport | None = None,
         default_encoding: str | typing.Callable[[bytes], str] = "utf-8",
+        retry_config: RetryConfig = DEFAULT_RETRY_CONFIG,
     ) -> None:
         super().__init__(
             auth=auth,
@@ -671,6 +676,7 @@ class Client(BaseClient):
             base_url=base_url,
             trust_env=trust_env,
             default_encoding=default_encoding,
+            retry_config=retry_config,
         )
 
         if http2:
@@ -976,7 +982,7 @@ class Client(BaseClient):
             for hook in self._event_hooks["request"]:
                 hook(request)
 
-            response = self._send_single_request(request)
+            response = self._send_with_retry(request)
             try:
                 for hook in self._event_hooks["response"]:
                     hook(response)
@@ -1032,6 +1038,46 @@ class Client(BaseClient):
         )
 
         return response
+
+    def _send_with_retry(self, request: Request) -> Response:
+        import random
+
+        retry_count = 0
+        last_exception: Exception | None = None
+        retry_config = self._retry_config
+
+        while retry_count <= retry_config.max_retries:
+            try:
+                response = self._send_single_request(request)
+
+                if (
+                    response.status_code in retry_config.retry_status_codes
+                    and retry_count < retry_config.max_retries
+                ):
+                    response.close()
+                    retry_count += 1
+                    backoff = retry_config.get_backoff_time(retry_count)
+                    jitter = random.uniform(0, backoff * 0.1)
+                    time.sleep(backoff + jitter)
+                    continue
+
+                return response
+
+            except (ConnectError, ConnectTimeout, NetworkError) as exc:
+                last_exception = exc
+                if retry_count < retry_config.max_retries:
+                    retry_count += 1
+                    backoff = retry_config.get_backoff_time(retry_count)
+                    jitter = random.uniform(0, backoff * 0.1)
+                    time.sleep(backoff + jitter)
+                    continue
+                raise
+            except Exception as exc:
+                raise
+
+        if last_exception:
+            raise last_exception
+        raise RuntimeError("Unexpected retry loop exit")
 
     def get(
         self,
@@ -1372,6 +1418,7 @@ class AsyncClient(BaseClient):
         transport: AsyncBaseTransport | None = None,
         trust_env: bool = True,
         default_encoding: str | typing.Callable[[bytes], str] = "utf-8",
+        retry_config: RetryConfig = DEFAULT_RETRY_CONFIG,
     ) -> None:
         super().__init__(
             auth=auth,
@@ -1385,6 +1432,7 @@ class AsyncClient(BaseClient):
             base_url=base_url,
             trust_env=trust_env,
             default_encoding=default_encoding,
+            retry_config=retry_config,
         )
 
         if http2:
@@ -1691,7 +1739,7 @@ class AsyncClient(BaseClient):
             for hook in self._event_hooks["request"]:
                 await hook(request)
 
-            response = await self._send_single_request(request)
+            response = await self._send_with_retry(request)
             try:
                 for hook in self._event_hooks["response"]:
                     await hook(response)
@@ -1747,6 +1795,47 @@ class AsyncClient(BaseClient):
         )
 
         return response
+
+    async def _send_with_retry(self, request: Request) -> Response:
+        import asyncio
+        import random
+
+        retry_count = 0
+        last_exception: Exception | None = None
+        retry_config = self._retry_config
+
+        while retry_count <= retry_config.max_retries:
+            try:
+                response = await self._send_single_request(request)
+
+                if (
+                    response.status_code in retry_config.retry_status_codes
+                    and retry_count < retry_config.max_retries
+                ):
+                    await response.aclose()
+                    retry_count += 1
+                    backoff = retry_config.get_backoff_time(retry_count)
+                    jitter = random.uniform(0, backoff * 0.1)
+                    await asyncio.sleep(backoff + jitter)
+                    continue
+
+                return response
+
+            except (ConnectError, ConnectTimeout, NetworkError) as exc:
+                last_exception = exc
+                if retry_count < retry_config.max_retries:
+                    retry_count += 1
+                    backoff = retry_config.get_backoff_time(retry_count)
+                    jitter = random.uniform(0, backoff * 0.1)
+                    await asyncio.sleep(backoff + jitter)
+                    continue
+                raise
+            except Exception as exc:
+                raise
+
+        if last_exception:
+            raise last_exception
+        raise RuntimeError("Unexpected retry loop exit")
 
     async def get(
         self,
