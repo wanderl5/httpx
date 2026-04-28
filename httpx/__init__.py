@@ -89,6 +89,7 @@ __all__ = [
     "SyncByteStream",
     "Timeout",
     "TimeoutException",
+    "TimeoutPhase",
     "TooManyRedirects",
     "TransportError",
     "UnsupportedProtocol",

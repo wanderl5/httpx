@@ -48,6 +48,7 @@ from .._exceptions import (
     ReadTimeout,
     RemoteProtocolError,
     TimeoutException,
+    TimeoutPhase,
     UnsupportedProtocol,
     WriteError,
     WriteTimeout,
@@ -93,7 +94,9 @@ def _load_httpcore_exceptions() -> dict[type[Exception], type[httpx.HTTPError]]:
 
 
 @contextlib.contextmanager
-def map_httpcore_exceptions() -> typing.Iterator[None]:
+def map_httpcore_exceptions(
+    phase: TimeoutPhase | None = None,
+) -> typing.Iterator[None]:
     global HTTPCORE_EXC_MAP
     if len(HTTPCORE_EXC_MAP) == 0:
         HTTPCORE_EXC_MAP = _load_httpcore_exceptions()
@@ -105,17 +108,18 @@ def map_httpcore_exceptions() -> typing.Iterator[None]:
         for from_exc, to_exc in HTTPCORE_EXC_MAP.items():
             if not isinstance(exc, from_exc):
                 continue
-            # We want to map to the most specific exception we can find.
-            # Eg if `exc` is an `httpcore.ReadTimeout`, we want to map to
-            # `httpx.ReadTimeout`, not just `httpx.TimeoutException`.
             if mapped_exc is None or issubclass(to_exc, mapped_exc):
                 mapped_exc = to_exc
 
-        if mapped_exc is None:  # pragma: no cover
+        if mapped_exc is None:
             raise
 
         message = str(exc)
-        raise mapped_exc(message) from exc
+        
+        if issubclass(mapped_exc, TimeoutException):
+            raise mapped_exc(message, phase=phase) from exc
+        else:
+            raise mapped_exc(message) from exc
 
 
 class ResponseStream(SyncByteStream):
@@ -123,7 +127,7 @@ class ResponseStream(SyncByteStream):
         self._httpcore_stream = httpcore_stream
 
     def __iter__(self) -> typing.Iterator[bytes]:
-        with map_httpcore_exceptions():
+        with map_httpcore_exceptions(phase=TimeoutPhase.READ_BODY):
             for part in self._httpcore_stream:
                 yield part
 
@@ -246,7 +250,7 @@ class HTTPTransport(BaseTransport):
             content=request.stream,
             extensions=request.extensions,
         )
-        with map_httpcore_exceptions():
+        with map_httpcore_exceptions(phase=TimeoutPhase.READ_HEADERS):
             resp = self._pool.handle_request(req)
 
         assert isinstance(resp.stream, typing.Iterable)
@@ -267,7 +271,7 @@ class AsyncResponseStream(AsyncByteStream):
         self._httpcore_stream = httpcore_stream
 
     async def __aiter__(self) -> typing.AsyncIterator[bytes]:
-        with map_httpcore_exceptions():
+        with map_httpcore_exceptions(phase=TimeoutPhase.READ_BODY):
             async for part in self._httpcore_stream:
                 yield part
 
@@ -390,7 +394,7 @@ class AsyncHTTPTransport(AsyncBaseTransport):
             content=request.stream,
             extensions=request.extensions,
         )
-        with map_httpcore_exceptions():
+        with map_httpcore_exceptions(phase=TimeoutPhase.READ_HEADERS):
             resp = await self._pool.handle_async_request(req)
 
         assert isinstance(resp.stream, typing.AsyncIterable)

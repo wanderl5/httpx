@@ -34,10 +34,25 @@ Our exception hierarchy:
 from __future__ import annotations
 
 import contextlib
+import enum
 import typing
 
 if typing.TYPE_CHECKING:
     from ._models import Request, Response  # pragma: no cover
+
+
+class TimeoutPhase(str, enum.Enum):
+    """
+    Enumeration of timeout phases.
+    
+    Indicates at which stage of the request/response cycle a timeout occurred.
+    """
+    
+    CONNECT = "connect"
+    WRITE = "write"
+    READ_HEADERS = "read_headers"
+    READ_BODY = "read_body"
+    POOL_ACQUISITION = "pool_acquisition"
 
 __all__ = [
     "CloseError",
@@ -63,6 +78,7 @@ __all__ = [
     "StreamConsumed",
     "StreamError",
     "TimeoutException",
+    "TimeoutPhase",
     "TooManyRedirects",
     "TransportError",
     "UnsupportedProtocol",
@@ -136,11 +152,41 @@ class TimeoutException(TransportError):
     An operation has timed out.
     """
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        request: Request | None = None,
+        phase: TimeoutPhase | None = None,
+    ) -> None:
+        super().__init__(message, request=request)
+        self._phase = phase
+
+    @property
+    def phase(self) -> TimeoutPhase | None:
+        """
+        The phase at which the timeout occurred.
+
+        Returns None if the phase is unknown or not applicable.
+        """
+        return self._phase
+
 
 class ConnectTimeout(TimeoutException):
     """
     Timed out while connecting to the host.
     """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        request: Request | None = None,
+        phase: TimeoutPhase | None = None,
+    ) -> None:
+        if phase is None:
+            phase = TimeoutPhase.CONNECT
+        super().__init__(message, request=request, phase=phase)
 
 
 class ReadTimeout(TimeoutException):
@@ -148,17 +194,48 @@ class ReadTimeout(TimeoutException):
     Timed out while receiving data from the host.
     """
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        request: Request | None = None,
+        phase: TimeoutPhase | None = None,
+    ) -> None:
+        super().__init__(message, request=request, phase=phase)
+
 
 class WriteTimeout(TimeoutException):
     """
     Timed out while sending data to the host.
     """
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        request: Request | None = None,
+        phase: TimeoutPhase | None = None,
+    ) -> None:
+        if phase is None:
+            phase = TimeoutPhase.WRITE
+        super().__init__(message, request=request, phase=phase)
+
 
 class PoolTimeout(TimeoutException):
     """
     Timed out waiting to acquire a connection from the pool.
     """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        request: Request | None = None,
+        phase: TimeoutPhase | None = None,
+    ) -> None:
+        if phase is None:
+            phase = TimeoutPhase.POOL_ACQUISITION
+        super().__init__(message, request=request, phase=phase)
 
 
 # Core networking exceptions...
