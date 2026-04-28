@@ -82,18 +82,21 @@ class OriginPoolState:
         active_connections: int,
         idle_connections: int,
         queued_requests: int,
+        requests_handled: int,
     ) -> None:
         self.origin = origin
         self.active_connections = active_connections
         self.idle_connections = idle_connections
         self.queued_requests = queued_requests
+        self.requests_handled = requests_handled
 
     def __repr__(self) -> str:
         return (
             f"OriginPoolState(origin={self.origin!r}, "
             f"active_connections={self.active_connections}, "
             f"idle_connections={self.idle_connections}, "
-            f"queued_requests={self.queued_requests})"
+            f"queued_requests={self.queued_requests}, "
+            f"requests_handled={self.requests_handled})"
         )
 
 
@@ -114,12 +117,17 @@ class ConnectionPoolState:
     def total_queued_requests(self) -> int:
         return sum(origin.queued_requests for origin in self.origins)
 
+    @property
+    def total_requests_handled(self) -> int:
+        return sum(origin.requests_handled for origin in self.origins)
+
     def __repr__(self) -> str:
         return (
             f"ConnectionPoolState(origins={self.origins!r}, "
             f"total_active_connections={self.total_active_connections}, "
             f"total_idle_connections={self.total_idle_connections}, "
-            f"total_queued_requests={self.total_queued_requests})"
+            f"total_queued_requests={self.total_queued_requests}, "
+            f"total_requests_handled={self.total_requests_handled})"
         )
 
 HTTPCORE_EXC_MAP: dict[type[Exception], type[httpx.HTTPError]] = {}
@@ -321,8 +329,9 @@ class HTTPTransport(BaseTransport):
         origins: dict[str, dict[str, int]] = {}
 
         if hasattr(pool, "_connections") and hasattr(pool, "_requests"):
-            connections = getattr(pool, "_connections", [])
-            requests = getattr(pool, "_requests", [])
+            with pool._optional_thread_lock:
+                connections = list(getattr(pool, "_connections", []))
+                requests = list(getattr(pool, "_requests", []))
 
             for conn in connections:
                 origin_attr = getattr(conn, "origin", getattr(conn, "_origin", None))
@@ -330,12 +339,16 @@ class HTTPTransport(BaseTransport):
                     origin = origin_attr
                     origin_str = f"{origin.scheme.decode()}:{origin.host.decode()}:{origin.port}"
                     if origin_str not in origins:
-                        origins[origin_str] = {"active": 0, "idle": 0, "queued": 0}
+                        origins[origin_str] = {"active": 0, "idle": 0, "queued": 0, "requests_handled": 0}
                     if hasattr(conn, "is_idle"):
                         if conn.is_idle():
                             origins[origin_str]["idle"] += 1
                         else:
                             origins[origin_str]["active"] += 1
+                    requests_handled = getattr(conn, "_request_count", 0)
+                    if hasattr(conn, "_connection") and conn._connection is not None:
+                        requests_handled = getattr(conn._connection, "_request_count", 0)
+                    origins[origin_str]["requests_handled"] += requests_handled
 
             for req in requests:
                 if hasattr(req, "is_queued") and req.is_queued():
@@ -343,7 +356,7 @@ class HTTPTransport(BaseTransport):
                         origin = req.request.url.origin
                         origin_str = f"{origin.scheme.decode()}:{origin.host.decode()}:{origin.port}"
                         if origin_str not in origins:
-                            origins[origin_str] = {"active": 0, "idle": 0, "queued": 0}
+                            origins[origin_str] = {"active": 0, "idle": 0, "queued": 0, "requests_handled": 0}
                         origins[origin_str]["queued"] += 1
 
         origin_states = [
@@ -352,6 +365,7 @@ class HTTPTransport(BaseTransport):
                 active_connections=state["active"],
                 idle_connections=state["idle"],
                 queued_requests=state["queued"],
+                requests_handled=state["requests_handled"],
             )
             for origin, state in origins.items()
         ]
@@ -508,8 +522,9 @@ class AsyncHTTPTransport(AsyncBaseTransport):
         origins: dict[str, dict[str, int]] = {}
 
         if hasattr(pool, "_connections") and hasattr(pool, "_requests"):
-            connections = getattr(pool, "_connections", [])
-            requests = getattr(pool, "_requests", [])
+            with pool._optional_thread_lock:
+                connections = list(getattr(pool, "_connections", []))
+                requests = list(getattr(pool, "_requests", []))
 
             for conn in connections:
                 origin_attr = getattr(conn, "origin", getattr(conn, "_origin", None))
@@ -517,12 +532,16 @@ class AsyncHTTPTransport(AsyncBaseTransport):
                     origin = origin_attr
                     origin_str = f"{origin.scheme.decode()}:{origin.host.decode()}:{origin.port}"
                     if origin_str not in origins:
-                        origins[origin_str] = {"active": 0, "idle": 0, "queued": 0}
+                        origins[origin_str] = {"active": 0, "idle": 0, "queued": 0, "requests_handled": 0}
                     if hasattr(conn, "is_idle"):
                         if conn.is_idle():
                             origins[origin_str]["idle"] += 1
                         else:
                             origins[origin_str]["active"] += 1
+                    requests_handled = getattr(conn, "_request_count", 0)
+                    if hasattr(conn, "_connection") and conn._connection is not None:
+                        requests_handled = getattr(conn._connection, "_request_count", 0)
+                    origins[origin_str]["requests_handled"] += requests_handled
 
             for req in requests:
                 if hasattr(req, "is_queued") and req.is_queued():
@@ -530,7 +549,7 @@ class AsyncHTTPTransport(AsyncBaseTransport):
                         origin = req.request.url.origin
                         origin_str = f"{origin.scheme.decode()}:{origin.host.decode()}:{origin.port}"
                         if origin_str not in origins:
-                            origins[origin_str] = {"active": 0, "idle": 0, "queued": 0}
+                            origins[origin_str] = {"active": 0, "idle": 0, "queued": 0, "requests_handled": 0}
                         origins[origin_str]["queued"] += 1
 
         origin_states = [
@@ -539,6 +558,7 @@ class AsyncHTTPTransport(AsyncBaseTransport):
                 active_connections=state["active"],
                 idle_connections=state["idle"],
                 queued_requests=state["queued"],
+                requests_handled=state["requests_handled"],
             )
             for origin, state in origins.items()
         ]
