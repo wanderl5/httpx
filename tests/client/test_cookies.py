@@ -403,11 +403,21 @@ def test_cookie_file_atomic_write_in_request_path() -> None:
     Simulates a save failure during request processing to ensure
     the original cookie file is not corrupted.
     """
+    def handler_with_multiple_cookies(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/set_cookie":
+            return httpx.Response(200, headers={"set-cookie": "example-name=example-value"})
+        elif request.url.path == "/set_new_cookie":
+            return httpx.Response(200, headers={"set-cookie": "new-cookie=new-value"})
+        elif request.url.path == "/echo_cookies":
+            data = {"cookies": request.headers.get("cookie")}
+            return httpx.Response(200, json=data)
+        raise NotImplementedError()
+    
     with tempfile.TemporaryDirectory() as temp_dir:
         cookie_file = os.path.join(temp_dir, "cookies.txt")
         
         initial_client = httpx.Client(
-            transport=httpx.MockTransport(get_and_set_cookies),
+            transport=httpx.MockTransport(handler_with_multiple_cookies),
             cookie_file=cookie_file
         )
         initial_client.get("http://example.org/set_cookie")
@@ -420,7 +430,7 @@ def test_cookie_file_atomic_write_in_request_path() -> None:
         assert "example-value" in original_content
         
         client = httpx.Client(
-            transport=httpx.MockTransport(get_and_set_cookies),
+            transport=httpx.MockTransport(handler_with_multiple_cookies),
             cookie_file=cookie_file
         )
         
@@ -430,13 +440,6 @@ def test_cookie_file_atomic_write_in_request_path() -> None:
             raise IOError("Simulated disk write failure")
         
         client.cookies.jar.save = failing_save
-        
-        def handler_that_sets_new_cookie(request: httpx.Request) -> httpx.Response:
-            if request.url.path == "/set_new_cookie":
-                return httpx.Response(200, headers={"set-cookie": "new-cookie=new-value"})
-            return get_and_set_cookies(request)
-        
-        client.transport = httpx.MockTransport(handler_that_sets_new_cookie)
         
         try:
             response = client.get("http://example.org/set_new_cookie")
@@ -452,6 +455,7 @@ def test_cookie_file_atomic_write_in_request_path() -> None:
         
         assert "example-name" in content_after_failure
         assert "example-value" in content_after_failure
+        assert "new-cookie" not in content_after_failure
         
         client.cookies.jar.save = original_save
         client.close()
