@@ -193,6 +193,7 @@ class BaseClient:
         params: QueryParamTypes | None = None,
         headers: HeaderTypes | None = None,
         cookies: CookieTypes | None = None,
+        cookie_file: str | None = None,
         timeout: TimeoutTypes = DEFAULT_TIMEOUT_CONFIG,
         follow_redirects: bool = False,
         max_redirects: int = DEFAULT_MAX_REDIRECTS,
@@ -208,7 +209,7 @@ class BaseClient:
         self._auth = self._build_auth(auth)
         self._params = QueryParams(params)
         self.headers = Headers(headers)
-        self._cookies = Cookies(cookies)
+        self._cookies = Cookies(cookies, cookie_file=cookie_file)
         self._timeout = Timeout(timeout)
         self.follow_redirects = follow_redirects
         self.max_redirects = max_redirects
@@ -643,6 +644,7 @@ class Client(BaseClient):
         params: QueryParamTypes | None = None,
         headers: HeaderTypes | None = None,
         cookies: CookieTypes | None = None,
+        cookie_file: str | None = None,
         verify: ssl.SSLContext | str | bool = True,
         cert: CertTypes | None = None,
         trust_env: bool = True,
@@ -664,6 +666,7 @@ class Client(BaseClient):
             params=params,
             headers=headers,
             cookies=cookies,
+            cookie_file=cookie_file,
             timeout=timeout,
             follow_redirects=follow_redirects,
             max_redirects=max_redirects,
@@ -1266,6 +1269,8 @@ class Client(BaseClient):
         """
         if self._state != ClientState.CLOSED:
             self._state = ClientState.CLOSED
+            
+            self._cookies.save()
 
             self._transport.close()
             for transport in self._mounts.values():
@@ -1297,6 +1302,8 @@ class Client(BaseClient):
         traceback: TracebackType | None = None,
     ) -> None:
         self._state = ClientState.CLOSED
+        
+        self._cookies.save()
 
         self._transport.__exit__(exc_type, exc_value, traceback)
         for transport in self._mounts.values():
@@ -1357,6 +1364,7 @@ class AsyncClient(BaseClient):
         params: QueryParamTypes | None = None,
         headers: HeaderTypes | None = None,
         cookies: CookieTypes | None = None,
+        cookie_file: str | None = None,
         verify: ssl.SSLContext | str | bool = True,
         cert: CertTypes | None = None,
         http1: bool = True,
@@ -1378,6 +1386,7 @@ class AsyncClient(BaseClient):
             params=params,
             headers=headers,
             cookies=cookies,
+            cookie_file=cookie_file,
             timeout=timeout,
             follow_redirects=follow_redirects,
             max_redirects=max_redirects,
@@ -1981,6 +1990,8 @@ class AsyncClient(BaseClient):
         """
         if self._state != ClientState.CLOSED:
             self._state = ClientState.CLOSED
+            
+            self._cookies.save()
 
             await self._transport.aclose()
             for proxy in self._mounts.values():
@@ -2012,6 +2023,8 @@ class AsyncClient(BaseClient):
         traceback: TracebackType | None = None,
     ) -> None:
         self._state = ClientState.CLOSED
+        
+        self._cookies.save()
 
         await self._transport.__aexit__(exc_type, exc_value, traceback)
         for proxy in self._mounts.values():
