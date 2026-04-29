@@ -1173,6 +1173,8 @@ class Cookies(typing.MutableMapping[str, str]):
         urllib_request = self._CookieCompatRequest(response.request)
 
         self.jar.extract_cookies(urllib_response, urllib_request)  # type: ignore
+        
+        self.save()
 
     def set_cookie_header(self, request: Request) -> None:
         """

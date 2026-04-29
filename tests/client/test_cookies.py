@@ -328,3 +328,130 @@ def test_cookie_file_atomic_write() -> None:
         
         assert "old-cookie" in content
         assert "new-cookie" in content
+
+
+def test_cookie_file_saved_immediately_after_request() -> None:
+    """
+    Test that cookies are saved to file immediately after receiving Set-Cookie,
+    before the client is closed.
+    """
+    with tempfile.TemporaryDirectory() as temp_dir:
+        cookie_file = os.path.join(temp_dir, "cookies.txt")
+        
+        client = httpx.Client(
+            transport=httpx.MockTransport(get_and_set_cookies),
+            cookie_file=cookie_file
+        )
+        
+        assert not os.path.exists(cookie_file), "Cookie file should not exist before first request"
+        
+        response = client.get("http://example.org/set_cookie")
+        assert response.status_code == 200
+        assert client.cookies["example-name"] == "example-value"
+        
+        assert os.path.exists(cookie_file), "Cookie file should exist immediately after request"
+        
+        with open(cookie_file, "r") as f:
+            content = f.read()
+        
+        assert "example-name" in content, "Cookie should be in file before client close"
+        assert "example-value" in content
+        
+        new_client = httpx.Client(
+            transport=httpx.MockTransport(get_and_set_cookies),
+            cookie_file=cookie_file
+        )
+        
+        assert new_client.cookies["example-name"] == "example-value", \
+            "New client should load cookie before original client closes"
+        
+        new_client.close()
+        client.close()
+
+
+@pytest.mark.asyncio
+async def test_async_client_cookie_file_saved_immediately_after_request() -> None:
+    """
+    Test that AsyncClient saves cookies to file immediately after receiving Set-Cookie,
+    before the client is closed.
+    """
+    with tempfile.TemporaryDirectory() as temp_dir:
+        cookie_file = os.path.join(temp_dir, "cookies.txt")
+        
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(get_and_set_cookies),
+            cookie_file=cookie_file
+        ) as client:
+            assert not os.path.exists(cookie_file), "Cookie file should not exist before first request"
+            
+            response = await client.get("http://example.org/set_cookie")
+            assert response.status_code == 200
+            assert client.cookies["example-name"] == "example-value"
+            
+            assert os.path.exists(cookie_file), "Cookie file should exist immediately after request"
+            
+            with open(cookie_file, "r") as f:
+                content = f.read()
+            
+            assert "example-name" in content, "Cookie should be in file before client close"
+            assert "example-value" in content
+
+
+def test_cookie_file_atomic_write_in_request_path() -> None:
+    """
+    Test that atomic write works in the client request path.
+    Simulates a save failure during request processing to ensure
+    the original cookie file is not corrupted.
+    """
+    with tempfile.TemporaryDirectory() as temp_dir:
+        cookie_file = os.path.join(temp_dir, "cookies.txt")
+        
+        initial_client = httpx.Client(
+            transport=httpx.MockTransport(get_and_set_cookies),
+            cookie_file=cookie_file
+        )
+        initial_client.get("http://example.org/set_cookie")
+        initial_client.close()
+        
+        with open(cookie_file, "r") as f:
+            original_content = f.read()
+        
+        assert "example-name" in original_content
+        assert "example-value" in original_content
+        
+        client = httpx.Client(
+            transport=httpx.MockTransport(get_and_set_cookies),
+            cookie_file=cookie_file
+        )
+        
+        original_save = client.cookies.jar.save
+        
+        def failing_save(filename, *args, **kwargs):
+            raise IOError("Simulated disk write failure")
+        
+        client.cookies.jar.save = failing_save
+        
+        def handler_that_sets_new_cookie(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/set_new_cookie":
+                return httpx.Response(200, headers={"set-cookie": "new-cookie=new-value"})
+            return get_and_set_cookies(request)
+        
+        client.transport = httpx.MockTransport(handler_that_sets_new_cookie)
+        
+        try:
+            response = client.get("http://example.org/set_new_cookie")
+            assert False, "Should have raised IOError"
+        except IOError:
+            pass
+        
+        with open(cookie_file, "r") as f:
+            content_after_failure = f.read()
+        
+        assert content_after_failure == original_content, \
+            "Original cookie file should not be corrupted after save failure"
+        
+        assert "example-name" in content_after_failure
+        assert "example-value" in content_after_failure
+        
+        client.cookies.jar.save = original_save
+        client.close()
