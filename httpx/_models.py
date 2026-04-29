@@ -8,7 +8,7 @@ import re
 import typing
 import urllib.request
 from collections.abc import Mapping
-from http.cookiejar import Cookie, CookieJar
+from http.cookiejar import Cookie, CookieJar, MozillaCookieJar
 
 from ._content import ByteStream, UnattachedStream, encode_request, encode_response
 from ._decoders import (
@@ -1081,22 +1081,89 @@ class Cookies(typing.MutableMapping[str, str]):
     HTTP Cookies, as a mutable mapping.
     """
 
-    def __init__(self, cookies: CookieTypes | None = None) -> None:
+    def __init__(
+        self, 
+        cookies: CookieTypes | None = None,
+        cookie_file: str | None = None,
+    ) -> None:
+        self.cookie_file = cookie_file
+        
         if cookies is None or isinstance(cookies, dict):
-            self.jar = CookieJar()
+            self.jar = self._create_jar()
             if isinstance(cookies, dict):
                 for key, value in cookies.items():
                     self.set(key, value)
         elif isinstance(cookies, list):
-            self.jar = CookieJar()
+            self.jar = self._create_jar()
             for key, value in cookies:
                 self.set(key, value)
         elif isinstance(cookies, Cookies):
-            self.jar = CookieJar()
+            self.jar = self._create_jar()
             for cookie in cookies.jar:
                 self.jar.set_cookie(cookie)
         else:
             self.jar = cookies
+        
+        if self.cookie_file:
+            self.load()
+    
+    def _create_jar(self) -> CookieJar:
+        if self.cookie_file:
+            return MozillaCookieJar(self.cookie_file)
+        return CookieJar()
+    
+    def load(self, ignore_discard: bool = True, ignore_expires: bool = True) -> None:
+        """
+        Load cookies from the cookie file.
+        
+        Args:
+            ignore_discard: If True, load cookies even if they are marked as discard.
+            ignore_expires: If True, load cookies even if they have expired.
+        """
+        if not self.cookie_file:
+            return
+        
+        if not isinstance(self.jar, MozillaCookieJar):
+            raise ValueError("Cookies instance not initialized with a cookie file")
+        
+        import os
+        if os.path.exists(self.cookie_file):
+            self.jar.load(ignore_discard=ignore_discard, ignore_expires=ignore_expires)
+    
+    def save(self, ignore_discard: bool = True, ignore_expires: bool = True) -> None:
+        """
+        Save cookies to the cookie file using atomic write to avoid corruption.
+        
+        Args:
+            ignore_discard: If True, save cookies even if they are marked as discard.
+            ignore_expires: If True, save cookies even if they have expired.
+        """
+        if not self.cookie_file:
+            return
+        
+        if not isinstance(self.jar, MozillaCookieJar):
+            raise ValueError("Cookies instance not initialized with a cookie file")
+        
+        import os
+        import tempfile
+        
+        temp_fd, temp_path = tempfile.mkstemp(
+            dir=os.path.dirname(self.cookie_file) or None,
+            prefix=".cookies_tmp_"
+        )
+        os.close(temp_fd)
+        
+        try:
+            self.jar.save(
+                temp_path,
+                ignore_discard=ignore_discard,
+                ignore_expires=ignore_expires
+            )
+            os.replace(temp_path, self.cookie_file)
+        except:
+            if os.path.exists(temp_path):
+                os.unlink(temp_path)
+            raise
 
     def extract_cookies(self, response: Response) -> None:
         """
